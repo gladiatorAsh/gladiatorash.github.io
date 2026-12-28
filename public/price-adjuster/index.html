@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Price Adjuster</title>
+<style>
+:root{--bg:#eef1ee;--paper:#fff;--ink:#17231d;--soft:#55645b;--line:#cbd4cd;--go:#0b6b3a;--goink:#fff;--warn:#a23b12;--field:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#121815;--paper:#1b2420;--ink:#e8efea;--soft:#a3b2a9;--line:#35423b;--go:#5fd394;--goink:#08210f;--warn:#ff9f73;--field:#121815;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 72px}
+h1{font-size:1.35rem;margin:0}h2{font-size:1.1rem;margin:36px 0 10px}h3{font-size:1rem;margin:0}
+p{margin:6px 0}.soft{color:var(--soft);font-size:.92rem}
+.num,.big{font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.big{font-size:2.6rem;font-weight:700;line-height:1.15;margin:14px 0 0}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:14px 16px;margin:10px 0}
+.row{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px dashed var(--line)}
+.row .name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.late{color:var(--warn);font-weight:600}.gain{color:var(--go);font-weight:700}
+label{display:inline-flex;flex-direction:column;gap:3px;font-size:.85rem;color:var(--soft)}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:5px;padding:8px 10px;min-height:42px}
+input.price{width:104px}textarea{width:100%;min-height:130px;font-family:ui-monospace,Menlo,monospace;font-size:.88rem}
+button{cursor:pointer}button.main{background:var(--go);color:var(--goink);border-color:var(--go);font-weight:600}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:10px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Price Adjuster</h1>
+<p class="big" id="total">$0.00</p>
+<p id="totalNote" class="soft"></p>
+
+<h2>Claim now</h2>
+<div id="claims"></div>
+
+<h2>Watching</h2>
+<p class="soft">Type today's price when you see it on the shelf, in the savings flyer or online. Use the price from the place you bought it: a warehouse purchase needs the warehouse price.</p>
+<div id="watch"></div>
+
+<h2>Add a receipt</h2>
+<div class="card">
+  <div class="bar">
+    <label>Photo, screenshot or PDF<input type="file" id="file" accept="image/*,application/pdf"></label>
+    <button id="blank" type="button">Type items by hand</button>
+  </div>
+  <label style="display:flex">Or paste the receipt text<textarea id="text" placeholder="1234567 KS OLIVE OIL 19.99"></textarea></label>
+  <div class="bar"><button class="main" id="read" type="button">Read receipt</button><span id="status" class="soft" role="status"></span></div>
+  <div id="review" hidden>
+    <div class="bar">
+      <label>Store<select id="store"></select></label>
+      <label>Bought<select id="channel"><option value="store">In store</option><option value="online">Online</option></select></label>
+      <label>Purchase date<input type="date" id="date"></label>
+    </div>
+    <p class="soft">Check these against the receipt. Price is the amount paid for the whole line.</p>
+    <div id="lines"></div>
+    <div class="bar"><button id="addLine" type="button">Add a line</button><button class="main" id="save" type="button">Save items</button><button id="cancel" type="button">Cancel</button></div>
+  </div>
+</div>
+
+<h2>Store rules</h2>
+<div id="rules" class="card"></div>
+
+<h2>Your data</h2>
+<p class="soft">Purchases stay in this browser. Nothing is uploaded, and receipt images are not kept. To use another device, export here and import there.</p>
+<div class="bar"><button id="export" type="button">Export backup</button><label>Import backup<input type="file" id="import" accept="application/json"></label></div>
+</main>
+<script>
+"use strict";
+// Store policies, checked December 2026. Edit here when a store changes its rules.
+// kind "claim": store refunds the difference. kind "rebuy": no adjustment, only return and rebuy.
+const STORES={
+ costco:{name:"Costco",days:30,kind:"claim",
+  store:"Returns or membership counter at the warehouse where you bought it. Bring your membership card and payment card.",
+  online:"Fill in the price adjustment form on Costco.com, signed in. No trip needed.",
+  rule:"Refunds the difference for 30 days. Warehouse and Costco.com prices are not matched against each other."},
+ fredmeyer:{name:"Fred Meyer",days:30,kind:"claim",
+  store:"Customer service desk, with the original receipt.",
+  online:"Contact Fred Meyer customer service and ask whether the 30-day adjustment covers your order.",
+  rule:"Matches its own lower price for 30 days on request, with receipt. Food, cleaning, health and several other departments are on its price match exclusion list, so ask before relying on it for groceries."},
+ walmart:{name:"Walmart",days:90,kind:"rebuy",
+  store:"No adjustment after purchase. Return it unopened and rebuy, if the item is returnable.",
+  online:"No adjustment after purchase. Return it unopened and rebuy, if the item is returnable.",
+  rule:"No refund for later price drops. In store, ask for the lower Walmart.com price before you pay."},
+ amazon:{name:"Amazon",days:30,kind:"rebuy",
+  store:"No adjustment after purchase. Return it unopened and rebuy, if return shipping is free.",
+  online:"No adjustment after purchase. Return it unopened and rebuy, if return shipping is free.",
+  rule:"No refund for later price drops, except the pre-order price guarantee. Check the return window on your order."}
+};
+const KEY="price-adjuster-v1",$=id=>document.getElementById(id);
+const money=n=>"$"+n.toFixed(2),r2=n=>Math.round(n*100)/100;
+let items=[];
+try{items=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(items))}catch(e){alert("This browser would not save your items. Export a backup before you close the page.")}render()}
+function el(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});e.append(...kids.filter(k=>k!=null));return e}
+const iso=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const toDate=s=>{const[a,b,c]=s.split("-").map(Number);return new Date(a,b-1,c)};
+function deadline(i){const d=toDate(i.date);d.setDate(d.getDate()+STORES[i.store].days);return d}
+function daysLeft(i){return Math.round((deadline(i)-toDate(iso(new Date())))/864e5)}
+function gain(i){return i.now==null?0:Math.max(0,r2(i.paid-i.now*i.qty))}
+
+// ---------- receipt parsing ----------
+const SKIP=/^\W*(sub\s*-?total|total|tax|balance|change|cash|visa|mastercard|amex|debit|credit|discover|amount|approved|tender|payment|member|items? sold|instant savings|you saved|savings|order total|shipping|tip|auth|aid|ref|terminal)\b/i;
+function parseReceipt(text){
+ const out={store:null,date:null,lines:[]};
+ const low=text.toLowerCase();
+ out.store=/costco/.test(low)?"costco":/fred\s*meyer/.test(low)?"fredmeyer":/wal-?mart/.test(low)?"walmart":/amazon/.test(low)?"amazon":null;
+ const today=new Date();
+ for(const m of text.matchAll(/\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})\b/g)){
+  const y=+m[3]<100?2000+ +m[3]:+m[3],d=new Date(y,m[1]-1,+m[2]);
+  if(d.getMonth()===m[1]-1&&d<=today&&y>=today.getFullYear()-1){out.date=iso(d);break}
+ }
+ let qty=1;
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.replace(/\s+/g," ").trim();
+  const q=line.match(/^(\d{1,3}) ?@ ?\$?\d+\.\d{2}/);
+  if(q){qty=+q[1]||1;continue}
+  const m=line.match(/^(.*?) ?(-?) ?\$?(\d{1,5}\.\d{2}) ?(-?) ?[A-Z]{0,2}$/);
+  if(!m||!m[1]||SKIP.test(m[1]))continue;
+  const amount=+m[3],body=m[1];
+  if(m[2]||m[4]){ // discount: Costco prints "/itemnumber"; other stores discount the line above
+   const ref=body.match(/\/ ?(\d{3,14})/);
+   const t=(ref&&[...out.lines].reverse().find(l=>l.code===ref[1]))||(!ref&&out.lines[out.lines.length-1]);
+   if(t)t.paid=Math.max(0,r2(t.paid-amount));
+   continue;
+  }
+  const code=(body.match(/\b\d{4,14}\b/)||[""])[0];
+  const name=body.replace(code,"").trim().replace(/^[A-Z] +(?=\S)/,"").replace(/ [A-Z]$/,"").replace(/\s+/g," ").trim();
+  if(!/[a-z]{2}/i.test(name))continue;
+  out.lines.push({name,code,qty,paid:amount});qty=1;
+ }
+ return out;
+}
+const load=src=>new Promise((ok,no)=>{const s=el("script",{src});s.onload=ok;s.onerror=()=>no(new Error("load"));document.head.append(s)});
+async function fileText(f){
+ if(f.type==="application/pdf"){
+  const base="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/";
+  if(!window.pdfjsLib)await load(base+"pdf.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc=base+"pdf.worker.min.js";
+  const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;let out="";
+  for(let p=1;p<=pdf.numPages;p++){
+   const rows=[];
+   for(const t of (await(await pdf.getPage(p)).getTextContent()).items){
+    if(!t.str.trim())continue;
+    const y=t.transform[5];let r=rows.find(r=>Math.abs(r.y-y)<3);
+    if(!r)rows.push(r={y,c:[]});r.c.push([t.transform[4],t.str]);
+   }
+   out+=rows.sort((a,b)=>b.y-a.y).map(r=>r.c.sort((a,b)=>a[0]-b[0]).map(c=>c[1]).join(" ")).join("\n")+"\n";
+  }
+  return out;
+ }
+ if(!window.Tesseract)await load("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
+ return (await Tesseract.recognize(f,"eng")).data.text;
+}
+
+// ---------- review form ----------
+function addLine(l){
+ l=l||{name:"",code:"",qty:1,paid:""};
+ const row=el("div",{className:"row"});
+ const f=(label,cls,props)=>el("label",{},label,el("input",Object.assign({className:cls},props)));
+ row.append(f("Item","n",{value:l.name}),f("Item number","c",{value:l.code,size:12}),
+  f("Qty","q price",{type:"number",min:1,value:l.qty}),f("Paid","p price",{type:"number",step:"0.01",min:0,value:l.paid}),
+  el("button",{type:"button",textContent:"Remove",onclick:()=>row.remove()}));
+ $("lines").append(row);
+}
+function review(r){
+ $("lines").replaceChildren();$("review").hidden=false;
+ if(r.store)$("store").value=r.store;
+ $("channel").value=r.store==="amazon"?"online":"store";
+ $("date").value=r.date||"";$("date").max=iso(new Date());
+ (r.lines.length?r.lines:[null]).forEach(addLine);
+}
+$("read").onclick=()=>{const r=parseReceipt($("text").value);
+ $("status").textContent=r.lines.length?`Found ${r.lines.length} item${r.lines.length>1?"s":""}.`:"No items found. Add them by hand below.";review(r)};
+$("blank").onclick=()=>review({lines:[]});
+$("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;$("status").textContent="Reading on this device. The first photo takes longer.";
+ try{$("text").value=await fileText(f);$("read").click()}
+ catch(err){$("status").textContent="Could not read that file. Paste the text or type the items instead."}
+ e.target.value=""};
+$("addLine").onclick=()=>addLine();
+$("cancel").onclick=()=>{$("review").hidden=true};
+$("save").onclick=()=>{
+ const date=$("date").value;
+ if(!date){$("status").textContent="Add the purchase date. It sets the refund deadline.";$("date").focus();return}
+ const got=[...$("lines").children].map(r=>({name:r.querySelector(".n").value.trim(),code:r.querySelector(".c").value.trim(),
+  qty:Math.max(1,parseInt(r.querySelector(".q").value)||1),paid:parseFloat(r.querySelector(".p").value)})).filter(l=>l.name&&l.paid>0);
+ if(!got.length){$("status").textContent="Each item needs a name and a price.";return}
+ got.forEach(l=>items.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,8),store:$("store").value,channel:$("channel").value,date,...l,now:null,state:"open"}));
+ $("review").hidden=true;$("text").value="";$("status").textContent=`Saved ${got.length} item${got.length>1?"s":""}.`;persist();
+};
+
+// ---------- lists ----------
+function when(i){const d=daysLeft(i);return el("span",{className:d<=5?"late":"soft",textContent:d===0?"Last day":d+(d===1?" day left":" days left")})}
+function itemRow(i,claim){
+ const g=gain(i),price=el("input",{type:"number",step:"0.01",min:0,className:"price",value:i.now??""});
+ price.onchange=()=>{const v=parseFloat(price.value);i.now=v>=0?v:null;persist()};
+ return el("div",{className:"row"},
+  el("div",{className:"name"},el("strong",{textContent:i.name}),
+   el("div",{className:"soft num",textContent:`${i.code?"#"+i.code+", ":""}paid ${money(i.paid/i.qty)}${i.qty>1?" each, qty "+i.qty:""}, ${i.date}`}),
+   claim?null:el("div",{className:"soft",textContent:STORES[i.store].name+(i.channel==="online"?" online":"")})),
+  when(i),el("label",{},i.qty>1?"Price now, each":"Price now",price),
+  claim?el("span",{className:"gain num",textContent:money(g)}):null,
+  claim?el("button",{className:"main",textContent:STORES[i.store].kind==="claim"?"Got refund":"Rebought",onclick:()=>{i.state="claimed";i.refund=g;persist()}}):null,
+  el("button",{textContent:"Remove",onclick:()=>{if(confirm("Remove "+i.name+"?")){items=items.filter(x=>x!==i);persist()}}}));
+}
+function calendar(i){
+ const esc=s=>s.replace(/[\\;,]/g,"\\$&").replace(/\r?\n/g," "),d=s=>iso(s).replace(/-/g,""),e=deadline(i);e.setDate(e.getDate()-3);
+ const end=new Date(e);end.setDate(end.getDate()+1);
+ return ["BEGIN:VEVENT","UID:"+i.id+"@price-adjuster","DTSTAMP:"+new Date().toISOString().replace(/[-:]|\.\d+/g,""),"DTSTART;VALUE=DATE:"+d(e),"DTEND;VALUE=DATE:"+d(end),
+  "SUMMARY:"+esc("Check price: "+i.name+" ("+STORES[i.store].name+")"),"DESCRIPTION:"+esc("Paid "+money(i.paid/i.qty)+" each. Deadline "+iso(deadline(i))),
+  "BEGIN:VALARM","ACTION:DISPLAY","DESCRIPTION:Check price","TRIGGER:PT9H","END:VALARM","END:VEVENT"].join("\r\n");
+}
+function download(name,type,body){const u=URL.createObjectURL(new Blob([body],{type}));el("a",{href:u,download:name}).click();setTimeout(()=>URL.revokeObjectURL(u),2000)}
+function render(){
+ const open=items.filter(i=>i.state==="open"&&daysLeft(i)>=0).sort((a,b)=>daysLeft(a)-daysLeft(b));
+ const due=open.filter(i=>gain(i)>0),sum=a=>r2(a.reduce((n,i)=>n+gain(i),0));
+ const real=due.filter(i=>STORES[i.store].kind==="claim"),got=r2(items.reduce((n,i)=>n+(i.refund||0),0));
+ $("total").textContent=money(sum(real));
+ $("totalNote").textContent=`ready to claim from store refunds. ${money(got)} recovered so far.`;
+ const groups={};due.forEach(i=>(groups[i.store+"|"+i.channel]??=[]).push(i));
+ $("claims").replaceChildren(...Object.entries(groups).map(([k,l])=>{const[s,c]=k.split("|"),S=STORES[s];
+  return el("div",{className:"card"},el("h3",{textContent:`${S.name}${c==="online"?" online":" in store"}: ${money(sum(l))}${S.kind==="rebuy"?" by rebuying":""}`}),
+   el("p",{className:"soft",textContent:S[c]}),...l.map(i=>itemRow(i,true)))}));
+ if(!due.length)$("claims").append(el("p",{className:"soft",textContent:"Nothing yet. An item appears here when today's price is below what you paid."}));
+ const rest=open.filter(i=>!gain(i));
+ $("watch").replaceChildren(...rest.map(i=>itemRow(i,false)));
+ if(rest.length)$("watch").append(el("div",{className:"bar"},el("button",{textContent:"Add deadline reminders to my calendar",onclick:()=>
+  download("price-reminders.ics","text/calendar",["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//price-adjuster//EN",...rest.map(calendar),"END:VCALENDAR",""].join("\r\n"))})));
+ else $("watch").append(el("p",{className:"soft",textContent:"No items in their refund window. Add a receipt below."}));
+}
+for(const[k,s]of Object.entries(STORES)){$("store").append(el("option",{value:k,textContent:s.name}));
+ $("rules").append(el("p",{},el("strong",{textContent:s.name+". "}),s.rule))}
+$("export").onclick=()=>download("price-adjuster-backup.json","application/json",JSON.stringify(items,null,1));
+$("import").onchange=async e=>{try{
+  const a=JSON.parse(await e.target.files[0].text());
+  if(!Array.isArray(a)||!a.every(i=>i&&i.id&&STORES[i.store]&&["store","online"].includes(i.channel)&&typeof i.name==="string"&&/^\d{4}-\d\d-\d\d$/.test(i.date)&&i.paid>0&&i.qty>0))throw 0;
+  const m=new Map(items.map(i=>[i.id,i]));a.forEach(i=>m.set(i.id,i));items=[...m.values()];persist()
+ }catch(x){alert("That file is not a Price Adjuster backup.")}e.target.value=""};
+render();
+</script>
+</body>
+</html>
