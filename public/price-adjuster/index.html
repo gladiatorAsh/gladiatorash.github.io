@@ -36,10 +36,11 @@ button{cursor:pointer}button.main{background:var(--go);color:var(--goink);border
 <p id="totalNote" class="soft"></p>
 
 <h2>Claim now</h2>
+<p class="soft" id="dealStatus" role="status"></p>
 <div id="claims"></div>
 
 <h2>Watching</h2>
-<p class="soft">Type today's price when you see it on the shelf, in the savings flyer or online. Use the price from the place you bought it: a warehouse purchase needs the warehouse price.</p>
+<p class="soft">Costco also drops prices it does not list, and other stores are not checked automatically. If you see a lower price, type it in. Use the price from the place you bought it: a warehouse purchase needs the warehouse price.</p>
 <div id="watch"></div>
 
 <h2>Add a receipt</h2>
@@ -102,7 +103,35 @@ const iso=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+Stri
 const toDate=s=>{const[a,b,c]=s.split("-").map(Number);return new Date(a,b-1,c)};
 function deadline(i){const d=toDate(i.date);d.setDate(d.getDate()+STORES[i.store].days);return d}
 function daysLeft(i){return Math.round((deadline(i)-toDate(iso(new Date())))/864e5)}
-function gain(i){return i.now==null?0:Math.max(0,r2(i.paid-i.now*i.qty))}
+// Costco's published savings list (deals.json, refreshed by the site's daily build), matched here by item number.
+let deals=null;
+const nice=s=>toDate(s).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+function dealFor(i){
+ const d=i.store==="costco"&&deals&&deals.items[i.code.replace(/^0+/,"")];
+ if(!d||!d[i.channel])return null;
+ const today=iso(new Date());
+ if(today>deals.end||iso(deadline(i))<deals.start)return null;
+ // Bought while the sale was on: the discount was already in the price paid.
+ return{...d,state:i.date>=deals.start?"had":today<deals.start?"soon":"live"};
+}
+function gain(i){
+ if(i.now!=null)return Math.max(0,r2(i.paid-i.now*i.qty)); // a price typed in wins over the list
+ const d=dealFor(i);return d&&d.state==="live"?Math.min(i.paid,r2(d.off*Math.min(i.qty,d.limit||i.qty))):0;
+}
+function dealNote(i){
+ const d=dealFor(i);if(!d)return null;
+ const t=d.state==="had"?"On Costco's savings list when you bought it, so the discount should already be in your price."
+  :d.state==="soon"?`Goes on sale ${nice(deals.start)}: ${money(d.off)} off. Claim it then.`
+  :`On Costco's savings list: ${money(d.off)} off${i.qty>1?" each":""} until ${nice(deals.end)}${d.limit&&i.qty>d.limit?", limit "+d.limit:""}. Confirm the price before you claim.`;
+ return el("div",{className:d.state==="live"?"gain":"soft",textContent:t});
+}
+async function loadDeals(){
+ try{const x=await fetch("deals.json",{cache:"no-cache"});if(!x.ok)throw 0;const d=await x.json();if(!d.items||!d.start||!d.end)throw 0;deals=d}catch(e){}
+ $("dealStatus").textContent=!deals?"Costco's savings list could not be loaded, so nothing is being matched automatically."
+  :iso(new Date())>deals.end?`The saved Costco savings list ended ${nice(deals.end)} and has not been refreshed. Type prices in until it is.`
+  :`Costco items are matched automatically to Costco's savings list (${nice(deals.start)} to ${nice(deals.end)}, fetched ${nice(iso(new Date(deals.updated)))}).`;
+ render();
+}
 
 // ---------- receipt parsing ----------
 // Online order pages (Costco.com "Order Details") list each item as: name, "Item 123", $price, "Quantity 1", total.
@@ -248,6 +277,7 @@ function itemRow(i,claim){
  return el("div",{className:"row"},
   el("div",{className:"name"},el("strong",{textContent:i.name}),
    el("div",{className:"soft num",textContent:`${i.code?"#"+i.code+", ":""}paid ${money(i.paid/i.qty)}${i.qty>1?" each, qty "+i.qty:""}, ${i.date}`}),
+   i.now==null?dealNote(i):null,
    claim?null:el("div",{className:"soft",textContent:STORES[i.store].name+(i.channel==="online"?" online":"")})),
   when(i),el("label",{},i.qty>1?"Price now, each":"Price now",price),
   claim?el("span",{className:"gain num",textContent:money(g)}):null,
@@ -272,7 +302,7 @@ function render(){
  $("claims").replaceChildren(...Object.entries(groups).map(([k,l])=>{const[s,c]=k.split("|"),S=STORES[s];
   return el("div",{className:"card"},el("h3",{textContent:`${S.name}${c==="online"?" online":" in store"}: ${money(sum(l))}${S.kind==="rebuy"?" by rebuying":""}`}),
    el("p",{className:"soft",textContent:S[c]}),...l.map(i=>itemRow(i,true)))}));
- if(!due.length)$("claims").append(el("p",{className:"soft",textContent:"Nothing yet. An item appears here when today's price is below what you paid."}));
+ if(!due.length)$("claims").append(el("p",{className:"soft",textContent:"Nothing yet. An item appears here when it is on Costco's savings list, or when you type in a price below what you paid."}));
  const rest=open.filter(i=>!gain(i));
  $("watch").replaceChildren(...rest.map(i=>itemRow(i,false)));
  if(rest.length)$("watch").append(el("div",{className:"bar"},el("button",{textContent:"Add deadline reminders to my calendar",onclick:()=>
@@ -287,7 +317,7 @@ $("import").onchange=async e=>{try{
   if(!Array.isArray(a)||!a.every(i=>i&&i.id&&STORES[i.store]&&["store","online"].includes(i.channel)&&typeof i.name==="string"&&/^\d{4}-\d\d-\d\d$/.test(i.date)&&i.paid>0&&i.qty>0))throw 0;
   const m=new Map(items.map(i=>[i.id,i]));a.forEach(i=>m.set(i.id,i));items=[...m.values()];persist()
  }catch(x){alert("That file is not a Price Adjuster backup.")}e.target.value=""};
-render();
+render();loadDeals();
 </script>
 </body>
 </html>
