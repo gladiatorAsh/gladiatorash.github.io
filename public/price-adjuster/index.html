@@ -18,7 +18,8 @@ p{margin:6px 0}.soft{color:var(--soft);font-size:.92rem}
 .card{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:14px 16px;margin:10px 0}
 .row{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px dashed var(--line)}
 .row .name{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
-.late{color:var(--warn);font-weight:600}.gain{color:var(--go);font-weight:700}
+.late{color:var(--warn);font-weight:600}.note{font-weight:600}.note:empty{display:none}.wide{flex:1 1 100%}.wide input{width:100%}
+.gain{color:var(--go);font-weight:700}
 label{display:inline-flex;flex-direction:column;gap:3px;font-size:.85rem;color:var(--soft)}
 input,select,textarea,button{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:5px;padding:8px 10px;min-height:42px}
 input.price{width:104px}textarea{width:100%;min-height:130px;font-family:ui-monospace,Menlo,monospace;font-size:.88rem}
@@ -47,8 +48,9 @@ button{cursor:pointer}button.main{background:var(--go);color:var(--goink);border
     <label>Photo, screenshot or PDF<input type="file" id="file" accept="image/*,application/pdf"></label>
     <button id="blank" type="button">Type items by hand</button>
   </div>
+  <p id="status" class="note" role="status"></p>
   <label style="display:flex">Or paste the receipt text<textarea id="text" placeholder="1234567 KS OLIVE OIL 19.99"></textarea></label>
-  <div class="bar"><button class="main" id="read" type="button">Read receipt</button><span id="status" class="soft" role="status"></span></div>
+  <div class="bar"><button class="main" id="read" type="button">Read receipt</button></div>
   <div id="review" hidden>
     <div class="bar">
       <label>Store<select id="store"></select></label>
@@ -103,19 +105,44 @@ function daysLeft(i){return Math.round((deadline(i)-toDate(iso(new Date())))/864
 function gain(i){return i.now==null?0:Math.max(0,r2(i.paid-i.now*i.qty))}
 
 // ---------- receipt parsing ----------
+// Online order pages (Costco.com "Order Details") list each item as: name, "Item 123", $price, "Quantity 1", total.
+const PRICE=/^\$ ?(\d{1,3}(?:,\d{3})*|\d{1,5})\.(\d{2})$/;
+const priceOf=l=>{const m=l.match(PRICE);return m?+(m[1].replace(/,/g,"")+"."+m[2]):null};
+function parseOrder(rows){
+ const out=[];let start=0;
+ rows.forEach((line,k)=>{
+  const q=line.match(/^quantity:? ?(\d{1,3})\b/i);if(!q)return;
+  const block=rows.slice(start,k),t=rows.slice(k+1,k+4).findIndex(l=>priceOf(l)!=null);
+  const total=t<0?null:priceOf(rows[k+1+t]);start=k+t+2; // the next item starts after this total
+  const at=block.findLastIndex(l=>priceOf(l)!=null);if(at<0)return;
+  const head=block.slice(0,at),qty=+q[1]||1;const paid=r2(priceOf(block[at])*qty);
+  const c=head.findLastIndex(l=>/[il|1]?tem ?#? ?\d{4,}$/i.test(l));
+  const near=c>0?[head[c-1]]:head.slice(-3).filter(l=>/[a-z]{3}.* .*[a-z]{3}/i.test(l));
+  const name=(near[0]||"").replace(/^[^A-Za-z0-9]+/,"").trim();
+  // A discount or a misread digit: only the person can tell which, so ask.
+  const check=total!=null&&total!==paid?`Check this price: the receipt reads ${money(paid)} for the item and ${money(total)} as the total.`:"";
+  out.push({name:name||"Unreadable item",code:c<0?"":head[c].match(/\d{4,}$/)[0],qty,paid,check});
+ });
+ return out;
+}
 const SKIP=/^\W*(sub\s*-?total|total|tax|balance|change|cash|visa|mastercard|amex|debit|credit|discover|amount|approved|tender|payment|member|items? sold|instant savings|you saved|savings|order total|shipping|tip|auth|aid|ref|terminal)\b/i;
 function parseReceipt(text){
  const out={store:null,date:null,lines:[]};
  const low=text.toLowerCase();
  out.store=/costco/.test(low)?"costco":/fred\s*meyer/.test(low)?"fredmeyer":/wal-?mart/.test(low)?"walmart":/amazon/.test(low)?"amazon":null;
  const today=new Date();
- for(const m of text.matchAll(/\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})\b/g)){
+ // Drop the header and address a browser prints on every page: that date is the print date.
+ const rows=text.split(/\r?\n/).map(l=>l.replace(/\s+/g," ").trim())
+  .filter(l=>l&&!/^https?:\/\//i.test(l)&&!/^\d{1,2}\/\d{1,2}\/\d{2,4}, \d{1,2}:\d{2} ?[AP]M \S/i.test(l));
+ const body0=rows.join("\n"),ordered=body0.match(/order (?:date|placed)\W*(\d{1,2}\/\d{1,2}\/\d{2,4})/i);
+ for(const m of (ordered?ordered[1]:body0).matchAll(/\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})\b/g)){
   const y=+m[3]<100?2000+ +m[3]:+m[3],d=new Date(y,m[1]-1,+m[2]);
   if(d.getMonth()===m[1]-1&&d<=today&&y>=today.getFullYear()-1){out.date=iso(d);break}
  }
+ const order=parseOrder(rows);
+ if(order.length){out.missed=rows.filter(l=>/^quantity:? ?\d/i.test(l)).length-order.length;out.lines=order;out.online=true;return out}
  let qty=1;
- for(const raw of text.split(/\r?\n/)){
-  const line=raw.replace(/\s+/g," ").trim();
+ for(const line of rows){
   const q=line.match(/^(\d{1,3}) ?@ ?\$?\d+\.\d{2}/);
   if(q){qty=+q[1]||1;continue}
   const m=line.match(/^(.*?) ?(-?) ?\$?(\d{1,5}\.\d{2}) ?(-?) ?[A-Z]{0,2}$/);
@@ -135,25 +162,45 @@ function parseReceipt(text){
  return out;
 }
 const load=src=>new Promise((ok,no)=>{const s=el("script",{src});s.onload=ok;s.onerror=()=>no(new Error("load"));document.head.append(s)});
+const say=t=>{$("status").textContent=t};
+async function reader(){
+ if(!window.Tesseract)await load("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
+ return Tesseract.createWorker("eng");
+}
+// For PDF pages with no text in them (scans, Microsoft Print to PDF): draw the page, then read the picture.
+async function pageImage(page){
+ const v=page.getViewport({scale:2.5}),c=el("canvas",{width:Math.ceil(v.width),height:Math.ceil(v.height)}),x=c.getContext("2d");
+ const draw=x.drawImage;
+ x.drawImage=function(...a){ // leave out product thumbnails, which get misread as letters
+  const t=this.getTransform(),w=a.length>=9?a[7]:a.length>=5?a[3]:a[0].width,h=a.length>=9?a[8]:a.length>=5?a[4]:a[0].height;
+  if(Math.abs(w*h*(t.a*t.d-t.b*t.c))>c.width*c.height*.05)draw.apply(this,a);
+ };
+ await page.render({canvasContext:x,viewport:v}).promise;
+ return c;
+}
 async function fileText(f){
  if(f.type==="application/pdf"){
   const base="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/";
   if(!window.pdfjsLib)await load(base+"pdf.min.js");
   pdfjsLib.GlobalWorkerOptions.workerSrc=base+"pdf.worker.min.js";
-  const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;let out="";
+  const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;let out="",ocr=null;
   for(let p=1;p<=pdf.numPages;p++){
-   const rows=[];
-   for(const t of (await(await pdf.getPage(p)).getTextContent()).items){
+   const rows=[],page=await pdf.getPage(p),found=(await page.getTextContent()).items;
+   if(found.reduce((n,t)=>n+t.str.trim().length,0)<20){
+    say(`Reading page ${p} of ${pdf.numPages}. This can take a few seconds per page.`);
+    ocr=ocr||await reader();out+=(await ocr.recognize(await pageImage(page))).data.text+"\n";continue;
+   }
+   for(const t of found){
     if(!t.str.trim())continue;
     const y=t.transform[5];let r=rows.find(r=>Math.abs(r.y-y)<3);
     if(!r)rows.push(r={y,c:[]});r.c.push([t.transform[4],t.str]);
    }
    out+=rows.sort((a,b)=>b.y-a.y).map(r=>r.c.sort((a,b)=>a[0]-b[0]).map(c=>c[1]).join(" ")).join("\n")+"\n";
   }
+  if(ocr)await ocr.terminate();
   return out;
  }
- if(!window.Tesseract)await load("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
- return (await Tesseract.recognize(f,"eng")).data.text;
+ const w=await reader(),text=(await w.recognize(f)).data.text;await w.terminate();return text;
 }
 
 // ---------- review form ----------
@@ -161,22 +208,23 @@ function addLine(l){
  l=l||{name:"",code:"",qty:1,paid:""};
  const row=el("div",{className:"row"});
  const f=(label,cls,props)=>el("label",{},label,el("input",Object.assign({className:cls},props)));
- row.append(f("Item","n",{value:l.name}),f("Item number","c",{value:l.code,size:12}),
+ row.append(Object.assign(f("Item","n",{value:l.name}),{className:"wide"}),f("Item number","c",{value:l.code,size:12}),
   f("Qty","q price",{type:"number",min:1,value:l.qty}),f("Paid","p price",{type:"number",step:"0.01",min:0,value:l.paid}),
   el("button",{type:"button",textContent:"Remove",onclick:()=>row.remove()}));
+ if(l.check)row.append(el("p",{className:"late wide",textContent:l.check}));
  $("lines").append(row);
 }
 function review(r){
- $("lines").replaceChildren();$("review").hidden=false;
+ $("lines").replaceChildren();$("review").hidden=false;$("review").scrollIntoView({block:"nearest"});
  if(r.store)$("store").value=r.store;
- $("channel").value=r.store==="amazon"?"online":"store";
+ $("channel").value=r.online||r.store==="amazon"?"online":"store";
  $("date").value=r.date||"";$("date").max=iso(new Date());
  (r.lines.length?r.lines:[null]).forEach(addLine);
 }
 $("read").onclick=()=>{const r=parseReceipt($("text").value);
- $("status").textContent=r.lines.length?`Found ${r.lines.length} item${r.lines.length>1?"s":""}.`:"No items found. Add them by hand below.";review(r)};
+ $("status").textContent=r.lines.length?`Found ${r.lines.length} item${r.lines.length>1?"s":""}. ${r.missed>0?`Could not read ${r.missed} more, so add ${r.missed>1?"those":"that"} by hand. `:""}Check them below, then save.`:"No items found in that receipt. Type them in below.";review(r)};
 $("blank").onclick=()=>review({lines:[]});
-$("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;$("status").textContent="Reading on this device. The first photo takes longer.";
+$("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;$("status").textContent="Reading your receipt on this device. The first one takes longer.";
  try{$("text").value=await fileText(f);$("read").click()}
  catch(err){$("status").textContent="Could not read that file. Paste the text or type the items instead."}
  e.target.value=""};
