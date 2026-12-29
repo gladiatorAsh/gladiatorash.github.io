@@ -45,6 +45,10 @@ jobs:
         # Pulls RSS headlines into data/news.json; keeps the committed snapshot if feeds fail.
         run: node scripts/fetch-news.mjs
 
+      - name: Fetch Costco savings list (/price-adjuster)
+        # Public sale list only; purchases stay in the visitor's browser. Keeps the committed list if refused.
+        run: node scripts/fetch-costco-deals.mjs
+
       - name: Typecheck
         run: pnpm typecheck
 
